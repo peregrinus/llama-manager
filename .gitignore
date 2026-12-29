@@ -3,3 +3,5 @@ config.json
 models.json
 pids.json
 logs/
+__pycache__/
+*.pyc
