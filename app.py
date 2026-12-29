@@ -48,6 +48,9 @@ LLAMA_SERVER_BINARIES = [
     "/opt/services/llama.cpp/llama-server",
 ]
 
+# Root of the read-only model file browser on the main page.
+MODELS_DIR = Path("/opt/servers/llm/models")
+
 # --- authentication ---
 # Credentials are created on first login and stored in config.json as a
 # salted PBKDF2-SHA256 hash (no plaintext on disk). Change them on /edit.
@@ -817,6 +820,49 @@ def api_log(mid):
     return jsonify({"log": "\n".join(lines[-200:])})
 
 
+@app.get("/api/model-files")
+def api_model_files():
+    """Read-only listing of one directory level under MODELS_DIR (?dir=<rel>)."""
+    rel = (request.args.get("dir") or "").strip().strip("/")
+    root = MODELS_DIR.resolve()
+    target = (root / rel).resolve() if rel else root
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return jsonify({"error": "invalid path"}), 400
+    if not root.is_dir():
+        return jsonify({"path": rel, "parent": None, "entries": [],
+                        "error": f"{MODELS_DIR} does not exist"})
+    if not target.is_dir():
+        return jsonify({"error": "not a directory"}), 404
+
+    def rel_of(p):
+        return str(p.relative_to(root)).replace(os.sep, "/")
+
+    entries = []
+    try:
+        children = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+    except OSError as e:
+        return jsonify({"error": f"cannot read directory: {e}"}), 500
+    for p in children:
+        if len(entries) >= 500:
+            break
+        try:
+            if p.is_dir():
+                entries.append({"name": p.name, "dir": True, "rel": rel_of(p)})
+            else:
+                size_mb = round(p.stat().st_size / 1048576, 1)
+                entries.append({"name": p.name, "dir": False, "size_mb": size_mb,
+                                "rel": rel_of(p)})
+        except OSError:
+            continue
+    parent = None
+    if rel:
+        parts = rel.split("/")[:-1]
+        parent = "/".join(parts) if parts else None
+    return jsonify({"path": rel, "parent": parent, "entries": entries})
+
+
 @app.get("/health")
 def health():
     return jsonify({"ok": True})
@@ -929,6 +975,20 @@ __CSS__
   .modal-head h3 { margin: 0; font-size: 14px; }
   pre { margin: 0; padding: 16px 18px; max-height: 55vh; overflow: auto;
         font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  /* Model files browser */
+  .files-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+  .files-head .vram-title { margin-bottom: 0; }
+  .files-path { font-family: var(--mono); font-size: 11px; color: var(--muted);
+                overflow-wrap: anywhere; flex: 1; }
+  .files-list { font-family: var(--mono); font-size: 12px; max-height: 340px;
+                overflow: auto; margin: 0 -8px; }
+  .file-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 8px;
+              border-radius: 6px; overflow-wrap: anywhere; }
+  .file-row.dir { color: var(--accent); cursor: pointer; }
+  .file-row.dir:hover { background: var(--chip); }
+  .file-row .file-size { margin-left: auto; padding-left: 16px; color: var(--muted);
+                         white-space: nowrap; flex: none; }
+  .file-row.muted { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -948,6 +1008,14 @@ __CSS__
   <div id="systemStats" class="vram" style="display:none">
     <div class="vram-title">System</div>
     <div id="systemStatsList" class="gpu-stats"></div>
+  </div>
+  <div id="files" class="vram" style="display:none">
+    <div class="files-head">
+      <div class="vram-title">Model files</div>
+      <span id="filesPath" class="files-path"></span>
+      <button class="ghost" id="filesRefresh" title="refresh">&#8635;</button>
+    </div>
+    <div id="filesList" class="files-list"></div>
   </div>
   <div id="grid" class="grid"></div>
   <div id="empty" class="empty" hidden>No models yet. <a href="/edit">Add one</a>.</div>
@@ -969,6 +1037,10 @@ const gpuStatsEl = document.getElementById("gpuStats");
 const gpuStatsList = document.getElementById("gpuStatsList");
 const systemStatsEl = document.getElementById("systemStats");
 const systemStatsList = document.getElementById("systemStatsList");
+const filesEl = document.getElementById("files");
+const filesPath = document.getElementById("filesPath");
+const filesList = document.getElementById("filesList");
+let filesDir = "";
 
 function tokenize(cmd) {
   const tokens = [];
@@ -1133,10 +1205,40 @@ async function refreshSystemStats() {
   } catch (e) { /* server briefly unavailable; retry next tick */ }
 }
 
+async function refreshFiles() {
+  try {
+    const r = await fetch("/api/model-files?dir=" + encodeURIComponent(filesDir));
+    const d = await r.json();
+    if (!r.ok) { filesEl.style.display = "none"; return; }
+    filesEl.style.display = "";
+    filesPath.textContent = d.error || ("models/" + (d.path && d.path !== "." ? d.path : ""));
+    const rows = [];
+    if (d.parent !== null) {
+      rows.push('<div class="file-row dir" data-dir="' + esc(d.parent) + '">&#128193; ..</div>');
+    }
+    for (const e of d.entries) {
+      if (e.dir) {
+        rows.push('<div class="file-row dir" data-dir="' + esc(e.rel) + '">&#128193; ' + esc(e.name) + '</div>');
+      } else {
+        rows.push('<div class="file-row"><span>' + esc(e.name) + '</span>' +
+                  '<span class="file-size">' + e.size_mb + ' MB</span></div>');
+      }
+    }
+    filesList.innerHTML = rows.join("") || '<div class="file-row muted">(empty)</div>';
+  } catch (e) { /* ignore */ }
+}
+
+filesList.addEventListener("click", ev => {
+  const row = ev.target.closest(".file-row.dir");
+  if (row) { filesDir = row.dataset.dir; refreshFiles(); }
+});
+document.getElementById("filesRefresh").addEventListener("click", refreshFiles);
+
 refresh();
 refreshVram();
 refreshGpuStats();
 refreshSystemStats();
+refreshFiles();
 setInterval(refresh, 3000);
 setInterval(refreshVram, 5000);
 setInterval(refreshGpuStats, 30000);
