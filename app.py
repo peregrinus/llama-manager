@@ -49,7 +49,7 @@ LLAMA_SERVER_BINARIES = [
 ]
 
 # Root of the read-only model file browser on the main page.
-MODELS_DIR = Path("/opt/servers/llm/models")
+MODELS_DIR = Path("/opt/services/llm/models")
 
 # --- authentication ---
 # Credentials are created on first login and stored in config.json as a
