@@ -64,7 +64,7 @@ Built with **Python 3 + Flask** — no Node.js, no database.
 ## Model files browser
 
 - A read-only **Model files** widget at the top of the main page lists
-  `/opt/servers/llm/models` (change `MODELS_DIR` at the top of `app.py`).
+  `/opt/services/llm/models` (change `MODELS_DIR` at the top of `app.py`).
 - Click a directory to go into it; `..` or the ↻ button navigates/refreshes.
 - Files show their size in MB. It loads once on page open (no polling) via
   `GET /api/model-files?dir=<relative path>`.
