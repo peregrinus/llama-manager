@@ -555,10 +555,17 @@ def _get_gpu_stats():
             capture_output=True, text=True, timeout=10
         )
         for dev in json.loads(result.stdout):
+            fan = dev.get("fan_speed")
+            # Some APUs (e.g. Radeon 890M iGPU) have no fan sensor; nvtop
+            # then reports a fan NAME ("CPU Fan") instead of a number.
+            # Normalise digit-less values to "0%" so downstream consumers
+            # (HA integration sensors, charts) get a numeric state.
+            if isinstance(fan, str) and not any(c.isdigit() for c in fan):
+                fan = "0%"
             devices.append({
                 "device_name": dev.get("device_name") or "Unknown",
                 "temp": dev.get("temp"),
-                "fan_speed": dev.get("fan_speed"),
+                "fan_speed": fan,
                 "power_draw": dev.get("power_draw"),
                 "gpu_util": dev.get("gpu_util"),
                 "mem_util": dev.get("mem_util"),
