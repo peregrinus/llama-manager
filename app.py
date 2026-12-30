@@ -1173,7 +1173,6 @@ async function refreshGpuStats() {
         '<div class="gpu-stat-name">' + esc(dev.device_name) + '</div>' +
         '<div class="gpu-stat-grid">' +
           cell("temp", dev.temp) +
-          cell("fan", dev.fan_speed) +
           cell("power", dev.power_draw) +
           cell("gpu", dev.gpu_util) +
         '</div>' +
