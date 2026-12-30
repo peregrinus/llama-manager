@@ -5,3 +5,6 @@ pids.json
 logs/
 __pycache__/
 *.pyc
+
+# Server-side backups
+models.json.bak-*
