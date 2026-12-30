@@ -791,6 +791,21 @@ def api_delete(mid):
     return jsonify({"ok": True})
 
 
+@app.post("/api/models/reorder")
+def api_reorder():
+    data = request.get_json(force=True, silent=True) or {}
+    ids = data.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        return jsonify({"error": "ids must be a list of model ids"}), 400
+    with lock:
+        models = load_models()
+        by_id = {m["id"]: m for m in models}
+        if len(ids) != len(by_id) or set(ids) != set(by_id):
+            return jsonify({"error": "ids must contain every model exactly once"}), 400
+        save_models([by_id[i] for i in ids])
+    return jsonify({"ok": True})
+
+
 @app.post("/api/models/<mid>/run")
 def api_run(mid):
     with lock:
@@ -957,8 +972,11 @@ INDEX_HTML = """<!doctype html>
 __CSS__
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 18px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-          padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+          padding: 18px; display: flex; flex-direction: column; gap: 14px; cursor: grab; }
   .card:hover { border-color: #33405a; }
+  .card.dragging { opacity: .4; }
+  .card.drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79,140,255,.35); }
+  .card button { cursor: pointer; }
   .card-top { display: flex; align-items: center; gap: 10px; }
   .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
   .dot.on { background: var(--green); box-shadow: 0 0 8px rgba(45,212,167,.6); }
@@ -1072,6 +1090,51 @@ function fmtPerf(p) {
   return parts.join(" \u00b7 ");
 }
 
+let dragId = null;
+let lastModels = [];
+
+function attachDrag(card, id) {
+  card.draggable = true;
+  card.addEventListener("dragstart", (e) => {
+    dragId = id;
+    card.classList.add("dragging");
+    e.dataTransfer.setData("text/plain", id);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  card.addEventListener("dragend", () => {
+    dragId = null;
+    document.querySelectorAll(".card.drop-target").forEach(c => c.classList.remove("drop-target"));
+    render(lastModels);
+  });
+  card.addEventListener("dragover", (e) => {
+    if (!dragId || dragId === id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    document.querySelectorAll(".card.drop-target").forEach(c => { if (c !== card) c.classList.remove("drop-target"); });
+    card.classList.add("drop-target");
+  });
+  card.addEventListener("dragleave", (e) => {
+    if (!card.contains(e.relatedTarget)) card.classList.remove("drop-target");
+  });
+  card.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (!dragId || dragId === id) return;
+    const ids = lastModels.map(m => m.id);
+    const toIdx = ids.indexOf(id);
+    const order = ids.filter(x => x !== dragId);
+    order.splice(toIdx, 0, dragId);
+    const byId = {};
+    for (const m of lastModels) byId[m.id] = m;
+    lastModels = order.map(i => byId[i]);
+    render(lastModels);
+    fetch("/api/models/reorder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: order })
+    }).then(r => { if (!r.ok) refresh(); });
+  });
+}
+
 function render(models) {
   grid.innerHTML = "";
   empty.hidden = models.length > 0;
@@ -1091,6 +1154,7 @@ function render(models) {
     const running = m.status && m.status.running;
     const card = document.createElement("div");
     card.className = "card";
+    attachDrag(card, m.id);
     card.innerHTML =
       '<div class="card-top">' +
         '<span class="dot' + (running ? " on" : "") + '"></span>' +
@@ -1132,7 +1196,8 @@ async function refresh() {
   try {
     const r = await fetch("/api/models");
     if (r.status === 401) { window.location.href = "/login"; return; }
-    render(await r.json());
+    lastModels = await r.json();
+    if (!dragId) render(lastModels);  // don't rebuild the grid mid-drag
   } catch (e) { /* server briefly unavailable; retry next tick */ }
 }
 
