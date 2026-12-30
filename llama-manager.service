@@ -5,11 +5,17 @@ After=network.target
 [Service]
 Type=simple
 # Run as your normal user (the one that owns /opt/llama-manager and the models)
-User=nome
+User=peregrinus
 WorkingDirectory=/opt/llama-manager
 ExecStart=/usr/bin/python3 /opt/llama-manager/app.py
 Restart=on-failure
 RestartSec=5
+# llama-server/sd-server children intentionally outlive the app (pids.json +
+# recover_pids reattach on start). KillMode=process stops systemd from
+# SIGTERM-ing the whole cgroup on restart/stop — otherwise every restart
+# stalls up to TimeoutStopSec while multi-GB models unload from VRAM.
+KillMode=process
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target
